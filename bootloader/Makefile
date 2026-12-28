@@ -16,11 +16,16 @@ PROGRAMMER ?= stlinkv2
 SRC_DIR ?= .
 
 ifeq ($(OS),Windows_NT)
-make_dir = if not exist "$(1)" mkdir "$(1)"
-remove_dir = if exist "$(1)" rmdir /S /Q "$(1)"
+	ifneq ($(filter sh sh.exe,$(notdir $(SHELL))),)
+		make_dir = mkdir -p "$(1)"
+		remove_dir = rm -rf "$(1)"
+	else
+		make_dir = if not exist "$(1)" mkdir "$(1)"
+		remove_dir = if exist "$(1)" rmdir /S /Q "$(1)"
+	endif
 else
-make_dir = mkdir -p "$(1)"
-remove_dir = rm -rf "$(1)"
+	make_dir = mkdir -p "$(1)"
+	remove_dir = rm -rf "$(1)"
 endif
 
 # Recursively discover C, assembly, and header files without external tools.

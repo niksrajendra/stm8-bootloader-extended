@@ -100,7 +100,6 @@ inline void bootloader_exec(void) {
     uint8_t chunks, crc_rx;
     uint16_t addr = BOOT_ADDR;
 
-    /* enter bootloader */
     for (;;) {
         uint8_t rx = uart_read(BOOTLOADER_UART_CHANNEL);
         if (rx != 0xDE) continue;
@@ -109,12 +108,21 @@ inline void bootloader_exec(void) {
         rx = uart_read(BOOTLOADER_UART_CHANNEL);
         if (rx != 0xBE) continue;
         rx = uart_read(BOOTLOADER_UART_CHANNEL);
+        if (rx == 0xFE) {
+            uart_write('b', BOOTLOADER_UART_CHANNEL);
+            uart_write('o', BOOTLOADER_UART_CHANNEL);
+            uart_write('o', BOOTLOADER_UART_CHANNEL);
+            uart_write('t', BOOTLOADER_UART_CHANNEL);
+            uart_write(BLOCK_SIZE, BOOTLOADER_UART_CHANNEL);
+            continue;
+        }
         if (rx != 0xEF) continue;
+
         chunks = uart_read(BOOTLOADER_UART_CHANNEL);
         crc_rx = uart_read(BOOTLOADER_UART_CHANNEL);
         rx = uart_read(BOOTLOADER_UART_CHANNEL);
-        if (crc_rx != rx)
-            continue;
+        if (crc_rx != rx) continue;
+
         uart_write('b', BOOTLOADER_UART_CHANNEL);
         uart_write('o', BOOTLOADER_UART_CHANNEL);
         uart_write('o', BOOTLOADER_UART_CHANNEL);

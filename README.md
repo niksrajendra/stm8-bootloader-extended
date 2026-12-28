@@ -92,7 +92,9 @@ Replace `COM3` with the serial port for your adapter. The utility toggles DTR du
 
 ## Block-Size Compatibility
 
-The firmware uses 64-byte blocks for STM8S003F3 and 128-byte blocks for STM8S005K6/STM8S007C8. The included Python and Qt utilities currently use 64-byte blocks. Therefore, the included updater currently matches the STM8S003F3 build; do not use it with the 128-byte firmware builds without first updating the utility to use the matching block size.
+The updated utilities first query the block size with `DE AD BE FE`; compatible bootloaders reply with `boot` followed by one byte containing the block size. The utilities then use the original `DE AD BE EF` start request, followed by the block count and CRC. Older bootloaders ignore the optional query, so the utilities fall back to 64-byte blocks and retain the original transfer handshake.
+
+The firmware uses 64-byte blocks for STM8S003F3 and 128-byte blocks for STM8S005K6/STM8S007C8. The original transfer protocol remains supported by updated bootloaders. Older updater versions continue to work with the 64-byte target, but cannot automatically update 128-byte targets.
 
 ## Repository Layout
 

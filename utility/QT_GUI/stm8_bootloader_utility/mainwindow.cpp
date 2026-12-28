@@ -10,8 +10,8 @@
 #include <QStatusBar>
 #include <QDebug>
 #include <QFile>
+#include <QElapsedTimer>
 #include <QThread>
-#include <QtMath> // CRITICAL: Required for qLn() block calculations
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_serialPort(nullptr)
@@ -149,8 +149,6 @@ quint8 MainWindow::calculateFileCrc(const QString &filePath, int blockSize) {
 }
 
 void MainWindow::executeBootloader() {
-    const int BLOCK_SIZE = 64;
-
     if (m_firmwarePath.isEmpty()) {
         this->statusBar()->showMessage("Error: No firmware file selected.");
         return;
@@ -203,79 +201,117 @@ void MainWindow::executeBootloader() {
                                          .arg(QString(startupNoise.toHex(' ').toUpper())));
     }
 
-    // Clear internal software line registers to guarantee a completely clean slate
     m_serialPort->clear(QSerialPort::Input);
 
-    qint64 fileSize = file.size();
-    int totalChunks = static_cast<int>(qCeil(static_cast<double>(fileSize) / BLOCK_SIZE));
-    quint8 fileCrc = calculateFileCrc(m_firmwarePath, BLOCK_SIZE);
+    auto readResponse = [this](int expectedBytes, int timeoutMs) {
+        QByteArray response;
+        QElapsedTimer timer;
+        timer.start();
 
-    // Build the 7-byte request preamble package (REQ_ENTER)
+        while (response.size() < expectedBytes) {
+            const int remainingMs = timeoutMs - static_cast<int>(timer.elapsed());
+            if (remainingMs <= 0) {
+                break;
+            }
+
+            if (m_serialPort->bytesAvailable() == 0) {
+                m_serialPort->waitForReadyRead(remainingMs < 100 ? remainingMs : 100);
+            }
+            if (m_serialPort->bytesAvailable() > 0) {
+                response.append(m_serialPort->read(expectedBytes - response.size()));
+            }
+        }
+        return response;
+    };
+    auto sendBytes = [this](const QByteArray &bytes) {
+        if (m_serialPort->write(bytes) != bytes.size()) {
+            return false;
+        }
+        return m_serialPort->flush();
+    };
+    auto reportFailure = [this, &file](const QString &message) {
+        m_logWindow->appendPlainText(message);
+        this->statusBar()->showMessage(message);
+        m_serialPort->close();
+        file.close();
+    };
+
+    if (!sendBytes(QByteArray::fromHex("deadbefe"))) {
+        reportFailure("ERROR: Failed to send bootloader info request.");
+        return;
+    }
+
+    const QByteArray infoResponse = readResponse(5, 500);
+    if (!infoResponse.isEmpty() &&
+        (infoResponse.size() != 5 || infoResponse.left(4) != QByteArray("boot", 4))) {
+        reportFailure(QString("ERROR: Invalid or missing bootloader info response: %1")
+                          .arg(QString(infoResponse.toHex(' ').toUpper())));
+        return;
+    }
+
+    const int blockSize = infoResponse.isEmpty() ? 64 : static_cast<quint8>(infoResponse.at(4));
+    if (blockSize != 64 && blockSize != 128) {
+        reportFailure(QString("ERROR: Unsupported bootloader block size: %1").arg(blockSize));
+        return;
+    }
+    m_logWindow->appendPlainText(infoResponse.isEmpty()
+                                     ? "Target did not support block-size discovery; using legacy 64-byte blocks."
+                                     : QString("Target reports %1-byte blocks.").arg(blockSize));
+
+    const qint64 fileSize = file.size();
+    if (fileSize <= 0) {
+        reportFailure("ERROR: Firmware file is empty.");
+        return;
+    }
+
+    const qint64 totalChunks64 = (fileSize + blockSize - 1) / blockSize;
+    if (totalChunks64 > 255) {
+        reportFailure("ERROR: Firmware requires more than 255 blocks.");
+        return;
+    }
+    const int totalChunks = static_cast<int>(totalChunks64);
+    const quint8 fileCrc = calculateFileCrc(m_firmwarePath, blockSize);
+
     QByteArray request;
-    request.append(static_cast<char>(0xDE));
-    request.append(static_cast<char>(0xAD));
-    request.append(static_cast<char>(0xBE));
-    request.append(static_cast<char>(0xEF));
+    request.append(QByteArray::fromHex("deadbeef"));
     request.append(static_cast<char>(totalChunks));
     request.append(static_cast<char>(fileCrc));
     request.append(static_cast<char>(fileCrc));
 
-    // Log raw bytes sent for Preamble
-    m_logWindow->appendPlainText(QString("TX -> Raw Bytes: %1").arg(QString(request.toHex(' ').toUpper())));
-
-    m_serialPort->write(request);
-    m_serialPort->flush();
-
-    // Read the Handshake Response safely using a strict buffer accumulation loop
-    QByteArray rxBuff;
-    int expectedHandshakeBytes = 4;
-    int timeoutMs = 2000;
-    int elapsedMs = 0;
-
-    while (rxBuff.size() < expectedHandshakeBytes && elapsedMs < timeoutMs) {
-        if (m_serialPort->waitForReadyRead(100)) {
-            rxBuff.append(m_serialPort->readAll());
-        } else {
-            elapsedMs += 100;
-        }
+    m_logWindow->appendPlainText(QString("TX -> Transfer metadata: %1").arg(QString(request.toHex(' ').toUpper())));
+    if (!sendBytes(request)) {
+        reportFailure("ERROR: Failed to send transfer metadata.");
+        return;
     }
 
-    // Log what was actually caught after cleaning the noise out
-    // if (rxBuff.size() >= expectedHandshakeBytes) {
-    //     m_logWindow->appendPlainText(QString("RX <- Clean Preamble Response: %1 (%2)")
-    //                                      .arg(QString(rxBuff.toHex(' ').toUpper()))
-    //                                      .arg(QString(rxBuff)));
-    // } else {
-    //     m_logWindow->appendPlainText("RX <- ERROR: Handshake Timeout or incomplete packet received!");
-    //     m_serialPort->close();
-    //     file.close();
-    //     return;
-    // }
+    const QByteArray bootResponse = readResponse(4, 2000);
+    if (bootResponse != QByteArray("boot", 4)) {
+        reportFailure(QString("ERROR: Invalid bootloader start response: %1")
+                          .arg(QString(bootResponse.toHex(' ').toUpper())));
+        return;
+    }
 
-    // Clear input buffer before starting block loop to prevent tracking errors
-    m_serialPort->clear(QSerialPort::Input);
-    int currentChunk = 0;
+    const QByteArray expectedAck = QByteArray::fromHex("aabb");
+    const QByteArray expectedNack = QByteArray::fromHex("dead");
     this->statusBar()->showMessage("Streaming firmware blocks...");
 
-    // Stream all payload chunks back-to-back blindly
-    while (!file.atEnd()) {
-        QByteArray chunk = file.read(BLOCK_SIZE);
-        if (chunk.size() < BLOCK_SIZE) {
-            chunk.append(QByteArray(BLOCK_SIZE - chunk.size(), (char)0xFF));
+    for (int currentChunk = 0; currentChunk < totalChunks; ++currentChunk) {
+        QByteArray chunk = file.read(blockSize);
+        if (chunk.size() < blockSize) {
+            chunk.append(QByteArray(blockSize - chunk.size(), static_cast<char>(0xFF)));
         }
 
-        m_serialPort->write(chunk);
-        m_serialPort->flush();
+        if (!sendBytes(chunk)) {
+            reportFailure(QString("ERROR: Failed to send block %1.").arg(currentChunk + 1));
+            return;
+        }
 
-        // 1. Verify "boot" text signature response from target
-            if (m_serialPort->waitForReadyRead(2000)) {
-            QByteArray rxBuff = m_serialPort->readAll();
-            m_logWindow->appendPlainText(QString("RX <- Target Handshake: %1 (%2)")
-                                             .arg(QString(rxBuff.toHex(' ').toUpper()))
-                                             .arg(QString(rxBuff)));
-        } else {
-            m_logWindow->appendPlainText("RX <- ERROR: Handshake Timeout! Connection rejected.");
-            m_serialPort->close();
+        const QByteArray blockAck = readResponse(2, 2000);
+        if (blockAck != expectedAck) {
+            reportFailure(blockAck == expectedNack
+                              ? QString("ERROR: Target rejected block %1.").arg(currentChunk + 1)
+                              : QString("ERROR: Timeout or invalid response for block %1.")
+                                    .arg(currentChunk + 1));
             return;
         }
 
@@ -285,34 +321,25 @@ void MainWindow::executeBootloader() {
                                          .arg(totalChunks)
                                          .arg(QString(chunk.toHex(' ').toUpper())));
 
-        QApplication::processEvents(); // Forces UI thread log display refresh instantly
-        QThread::msleep(100); // Clear target RAM write cycles
-        currentChunk++;
+        QApplication::processEvents();
+        QThread::msleep(100);
     }
 
     m_logWindow->appendPlainText("Transmission complete. Awaiting final MCU validation check...");
     this->statusBar()->showMessage("Verifying final CRC check validation...");
 
-    // Evaluate final ACK/NACK status verification code from the controller
-    if (m_serialPort->waitForReadyRead(2000)) { // Increased slightly to accommodate chip process delay
-        QByteArray ack = m_serialPort->readAll();
-
-        // Log the raw confirmation response bytes
-        m_logWindow->appendPlainText(QString("RX <- Final Verification Code (Raw Hex): %1").arg(QString(ack.toHex(' ').toUpper())));
-
-        if (ack.size() >= 2 && static_cast<quint8>(ack[0]) == 0xAA && static_cast<quint8>(ack[1]) == 0xBB) {
-            m_logWindow->appendPlainText("RESULT: SUCCESS! [ACK Received (AA BB)] -> Firmware flashed and verified.");
-            this->statusBar()->showMessage("Firmware Flash Successful!");
-        } else if (ack.size() >= 2 && static_cast<quint8>(ack[0]) == 0xDE && static_cast<quint8>(ack[1]) == 0xAD) {
-            m_logWindow->appendPlainText("RESULT: FAILED! [NACK Received (DE AD)] -> CRC Checksum Mismatch.");
-            this->statusBar()->showMessage("Flash Failed: CRC Checksum Mismatch.");
-        } else {
-            m_logWindow->appendPlainText("RESULT: FAILED! Invalid target validation signature sequence received.");
-            this->statusBar()->showMessage("Flash Failed: Invalid hardware validation.");
-        }
+    const QByteArray finalAck = readResponse(2, 2000);
+    m_logWindow->appendPlainText(QString("RX <- Final Verification Code (Raw Hex): %1")
+                                     .arg(QString(finalAck.toHex(' ').toUpper())));
+    if (finalAck == expectedAck) {
+        m_logWindow->appendPlainText("RESULT: SUCCESS! [ACK Received (AA BB)] -> Firmware flashed and verified.");
+        this->statusBar()->showMessage("Firmware Flash Successful!");
+    } else if (finalAck == expectedNack) {
+        m_logWindow->appendPlainText("RESULT: FAILED! [NACK Received (DE AD)] -> CRC Checksum Mismatch.");
+        this->statusBar()->showMessage("Flash Failed: CRC Checksum Mismatch.");
     } else {
-        m_logWindow->appendPlainText("RX <- ERROR: Confirmation Timeout waiting for final validation ACK/NACK.");
-        this->statusBar()->showMessage("Flash Failed: Confirmation Timeout.");
+        m_logWindow->appendPlainText("RESULT: FAILED! Invalid or missing final validation response.");
+        this->statusBar()->showMessage("Flash Failed: Invalid hardware validation.");
     }
 
     m_serialPort->close();
