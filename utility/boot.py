@@ -49,37 +49,41 @@ def bootloader_exec(port, baud=115200):
     ser = serial.Serial(port, baud, timeout=2.0, write_timeout=0.5, inter_byte_timeout=2, bytesize=8, parity='N', 
     stopbits=1)
     sleep(1)
-    bootloader_enter(ser)
     ser.flushInput()
+    bootloader_enter(ser)
     rxbuff = ser.read(4)
     print(rxbuff)
+    if rxbuff != b'boot':
+        print('Bootloader did not acknowledge entry')
+        ser.close()
+        return
+
     data = open(FILE, 'rb')
     total = 0
     with data as f:
         chunk = bytearray(f.read(BLOCK_SIZE))
         while chunk:
-            rx = ser.read(2)
-            print(rx)
-            if len(rx) != 2:
-                print('Timeout')
-                return
             total += len(chunk)
-            print(total)
             chunk.extend([0xFF] * (BLOCK_SIZE - len(chunk)))
             ser.write(chunk)
-            #ser.flushOutput()
-            #rxbuff = ser.read(BLOCK_SIZE)
-            #print(rxbuff)
+
+            ack = ser.read(2)
+            print(ack)
+            if ack != bytes(ACK):
+                print('Block transfer timed out' if not ack else 'Invalid block response')
+                ser.close()
+                return
+            print(total)
             chunk = bytearray(f.read(BLOCK_SIZE))
-        #bytesToRead = ser.inWaiting()
-        ack = ser.read(2)
-        print(ack)
-        if ack == bytearray(ACK):
-            print('Done')
-        elif ack == bytearray(NACK):
-            print('CRC mismatch')
-        else:
-            print('Invalid response')
+
+    ack = ser.read(2)
+    print(ack)
+    if ack == bytes(ACK):
+        print('Done')
+    elif ack == bytes(NACK):
+        print('CRC mismatch')
+    else:
+        print('Invalid final response')
     ser.close()
 
 if __name__ == "__main__":

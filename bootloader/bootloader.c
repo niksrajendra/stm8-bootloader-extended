@@ -79,7 +79,6 @@ static void serial_read_block(uint8_t *dest) {
         dest[i] = rx;
         CRC = crc8_update(rx, CRC);
     }
-    serial_send_ack();
 }
 
 void hse_enable(void) {
@@ -129,9 +128,11 @@ inline void bootloader_exec(void) {
     /* get application interrupt table */
     serial_read_block(ivt);
     chunks--;
+    serial_send_ack();
     #if BLOCK_SIZE == 64
     chunks--;
     serial_read_block(ivt + BLOCK_SIZE);
+    serial_send_ack();
     #endif
 #endif
 
@@ -145,6 +146,7 @@ inline void bootloader_exec(void) {
         serial_read_block(rx_buffer);
 		//serial_verify_block(rx_buffer);
         flash_write_block(addr, rx_buffer);
+        serial_send_ack();
         addr += BLOCK_SIZE;
     }
 
