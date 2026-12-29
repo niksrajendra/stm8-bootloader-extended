@@ -14,7 +14,7 @@ ifneq ($(strip $(MCU)),)
 BUILD_ARGS += MCU=$(MCU)
 endif
 
-.PHONY: build all application bootloader clean binary flash help
+.PHONY: build all application bootloader clean_app clean_boot binary_app binary_boot flash_app flash_boot help
 
 .DEFAULT_GOAL := build
 
@@ -28,19 +28,26 @@ application:
 bootloader:
 	$(MAKE) -C bootloader $(BUILD_ARGS) all
 
-clean:
+clean_app:
 	$(MAKE) -C application $(BUILD_ARGS) clean
+
+clean_boot:
 	$(MAKE) -C bootloader $(BUILD_ARGS) clean
 
-binary:
+binary_app:
 	$(MAKE) -C application $(BUILD_ARGS) binary
+
+binary_boot:
 	$(MAKE) -C bootloader $(BUILD_ARGS) binary
 
-flash:
+flash_app:
 	$(MAKE) -C application $(BUILD_ARGS) flash
 
+flash_boot:
+	$(MAKE) -C bootloader $(BUILD_ARGS) flash
+
 help:
-	@echo "make [TARGET=all|application|bootloader] [CONFIG=release|debug]"
+	@echo "make [TARGET=all|application|bootloader] [CONFIG=release|debug] [MCU=<mcu_name>]"
 	@echo "make TARGET=application"
 	@echo "make TARGET=bootloader CONFIG=debug"
 	@echo "make clean"
